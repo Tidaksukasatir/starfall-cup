@@ -2,16 +2,18 @@
 // A complete, original 8v8 pixel-art cup soccer game for make.fun's
 // "Make the best soccer game" bounty (best-soccer-game-20261207-1600).
 // Node 22+, standard library only. One file, two jobs:
-//   1) when run, it GENERATES the game in game/ (index.html, style.css, game.js)
-//      from the embedded strings below — the game opens in a desktop browser
-//      from game/index.html with no network requests, fully offline.
+//   1) when run, it GENERATES the game (index.html, style.css, game.js) from
+//      the embedded strings below — the game opens in a desktop browser from
+//      game/index.html with no network requests, fully offline. The files go
+//      straight into the output directory (MAKEFUN_OUTPUT_DIR, default
+//      /output); a copy is also left in game/ next to main.ts when the repo
+//      is writable, for plain local use.
 //   2) it then hands the game in the way the kit starter does: it copies
-//      game/ and screenshots/ to /output (or MAKEFUN_OUTPUT_DIR outside the
-//      grader) and writes /output/dossier.json with the vendored make.fun
-//      library, so the judge can read it.
+//      screenshots/ to /output and writes /output/dossier.json with the
+//      vendored make.fun library, so the judge can read it.
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1570,20 +1572,61 @@ const GAME_JS = '\'use strict\';\n' +
 'requestAnimationFrame(frame);\n';
 
 // ---------------------------------------------------------------------------
-// Generate game/ from the embedded strings, then hand it in (kit flow).
+// Generate the game from the embedded strings, then hand it in (kit flow).
 // ---------------------------------------------------------------------------
 const here = fileURLToPath(new URL('.', import.meta.url));
-const gameDir = join(here, 'game');
-mkdirSync(gameDir, { recursive: true });
-writeFileSync(join(gameDir, 'index.html'), INDEX_HTML);
-writeFileSync(join(gameDir, 'style.css'), STYLE_CSS);
-writeFileSync(join(gameDir, 'game.js'), GAME_JS);
-
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+mkdirSync(out, { recursive: true, mode: 0o755 });
+
+// The grader runs the repo read-only (mode 0444/0555) as an unprivileged user,
+// and only the output directory is writable — so the generated game goes
+// straight into it. Writing into the repo's own game/ used to fail there
+// with EACCES and exit 1.
+const outGameDir = join(out, 'game');
+mkdirSync(outGameDir, { recursive: true, mode: 0o755 });
+writeFileSync(join(outGameDir, 'index.html'), INDEX_HTML, { mode: 0o644 });
+writeFileSync(join(outGameDir, 'style.css'), STYLE_CSS, { mode: 0o644 });
+writeFileSync(join(outGameDir, 'game.js'), GAME_JS, { mode: 0o644 });
+// The modes above are masked by the process umask; set them explicitly so
+// the output is 0644 files / 0755 dirs whatever the umask is. (The output
+// directory itself belongs to the grader, so it is not chmodded here.)
+chmodSync(outGameDir, 0o755);
+chmodSync(join(outGameDir, 'index.html'), 0o644);
+chmodSync(join(outGameDir, 'style.css'), 0o644);
+chmodSync(join(outGameDir, 'game.js'), 0o644);
+
+// Local convenience only: also leave a copy in game/ next to main.ts, so a
+// plain `node main.ts` still opens from game/index.html. Best effort — in the
+// grader the repo is read-only, so this fails there, and that must not stop
+// the run.
+try {
+  const localGameDir = join(here, 'game');
+  mkdirSync(localGameDir, { recursive: true, mode: 0o755 });
+  writeFileSync(join(localGameDir, 'index.html'), INDEX_HTML, { mode: 0o644 });
+  writeFileSync(join(localGameDir, 'style.css'), STYLE_CSS, { mode: 0o644 });
+  writeFileSync(join(localGameDir, 'game.js'), GAME_JS, { mode: 0o644 });
+  chmodSync(localGameDir, 0o755);
+  chmodSync(join(localGameDir, 'index.html'), 0o644);
+  chmodSync(join(localGameDir, 'style.css'), 0o644);
+  chmodSync(join(localGameDir, 'game.js'), 0o644);
+} catch {
+  // Read-only repo (grader) or any other local write failure: ignore.
+}
+
+mkdirSync(join(out, 'screenshots'), { recursive: true, mode: 0o755 });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  // The repo is read-only in the grader, so the copies arrive mode 0444;
+  // normalise the output to 0644 files / 0755 dirs.
+  chmodSync(join(out, 'screenshots'), 0o755);
+  for (const name of readdirSync(join(out, 'screenshots'))) {
+    try {
+      chmodSync(join(out, 'screenshots', name), 0o644);
+    } catch {
+      // A directory under screenshots/: leave it; the dossier only reads files.
+    }
+  }
+}
 
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
 // scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
@@ -1600,7 +1643,9 @@ try {
   writeFileSync(
     join(out, 'dossier.json'),
     buildDossier(out, caps),
+    { mode: 0o644 },
   );
+  chmodSync(join(out, 'dossier.json'), 0o644);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
